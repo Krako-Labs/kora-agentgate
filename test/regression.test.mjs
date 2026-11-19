@@ -4,14 +4,17 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-const cli=new URL('../agentgate.mjs',import.meta.url).pathname;
+import {fileURLToPath} from 'node:url';
+const cli=fileURLToPath(new URL('../agentgate.mjs',import.meta.url));
 const dir=mkdtempSync(join(tmpdir(),'agentgate-regression-'));
 test('descendant holding stdout cannot extend timeout',()=>{
  const contract=join(dir,'descendant.json');writeFileSync(contract,JSON.stringify({checks:[{name:'descendant',argv:['bash','-c','(sleep 5 &) ; echo done'],timeoutMs:1000}]}));
- const start=Date.now();
+ // The subprocess deadline is the hard hang bound; assert UNKNOWN rather than wall time.
  const r=spawnSync(process.execPath,[cli,'verify','--contract',contract],{timeout:4000,encoding:'utf8'});
- assert.ok(Date.now()-start<3500,'gate waited on inherited pipe');
- assert.equal(r.status,0);assert.equal(JSON.parse(r.stdout).status,'VERIFIED');
+ // Process exit alone is not complete output evidence. Keep the gate bounded,
+ // but do not certify a check while its stdout remains open in descendants.
+ assert.equal(r.status,2);assert.equal(JSON.parse(r.stdout).status,'UNKNOWN');
+ assert.equal(JSON.parse(r.stdout).checks[0].timedOut,true);
 });
 test('evidence write errors fail closed',()=>{
  const contract=join(dir,'pass.json');writeFileSync(contract,JSON.stringify({checks:[{argv:[process.execPath,'-e','process.exit(0)']}]}));
@@ -22,9 +25,7 @@ test('evidence write errors fail closed',()=>{
 });
 test('Linux /proc evidence write is bounded and UNKNOWN', {skip:process.platform!=='linux'},()=>{
  const contract=join(dir,'linux-pass.json');writeFileSync(contract,JSON.stringify({checks:[{argv:[process.execPath,'-e','process.exit(0)']}]}));
- const start=Date.now();
  const r=spawnSync(process.execPath,[cli,'verify','--contract',contract,'--evidence','/proc/nope/ev.json'],{timeout:7000,encoding:'utf8'});
- assert.ok(Date.now()-start<6000,'evidence writer hung');
  assert.equal(r.status,2);
  assert.equal(JSON.parse(r.stdout).status,'UNKNOWN');
 });

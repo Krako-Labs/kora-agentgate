@@ -16,16 +16,20 @@
     "examples/fail.json",
     "examples/claude-settings.example.json",
     "docs/PROTECTED_LAUNCHER_PREVIEW.md",
+    "docs/V02_INDEPENDENT_TESTER_CHECKLIST.md",
     "scripts/protected-smoke.mjs"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "demo": "node agentgate.mjs verify --contract examples/pass.json",
+    "test:consumer": "node scripts/consumer-smoke.mjs",
     "test:isolation": "node scripts/macos-contract-isolation-smoke.mjs",
-    "test:preview": "node protected-runner.mjs --self-test"
+    "test:preview": "node protected-runner.mjs --self-test",
+    "test:core": "node scripts/core-only-smoke.mjs",
+    "test:core-release-shape": "node scripts/core-only-smoke.mjs --release-shape-dry-run"
   },
   "license": "MIT",
   "repository": {

@@ -71,7 +71,11 @@ export function selfTest(){
    console.log(JSON.stringify({
      result:'PASS',platform:process.platform,node:process.version,
      requiresClaudeLogin:false,usesModelAPI:false,checks,
-     note:'Scoped macOS write-boundary smoke test; not a full security audit or actual Claude Code E2E.',
+     evidenceClass:'synthetic-offline-smoke',
+     workspaceQuiescenceEstablished:false,
+     descendantContainment:'process-group-best-effort',
+     sufficientForRelease:false,
+     note:'Offline write-boundary smoke test only. Detached descendants can outlive accepted checks; external validation and release approval remain required.',
    },null,2));
    return 0;
  }catch(e){

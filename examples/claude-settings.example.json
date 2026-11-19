@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node /ABSOLUTE/PATH/TO/84_AgentGate-PoC/agentgate.mjs verify --contract .agentgate.json --claude-hook"
+            "command": "./node_modules/.bin/agentgate verify --contract .agentgate.json --evidence evidence/latest.json --claude-hook"
           }
         ]
       }

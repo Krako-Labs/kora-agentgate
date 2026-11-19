@@ -15,6 +15,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
+      - name: Local package install with npm --offline (network not blocked)
+        run: npm run test:consumer
       - name: macOS contract isolation smoke
         if: runner.os == 'macOS'
         run: npm run test:isolation
+      - name: macOS protected launcher synthetic self-test (not a security release gate)
+        if: runner.os == 'macOS'
+        run: npm run test:preview
