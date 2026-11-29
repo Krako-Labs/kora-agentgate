@@ -23,7 +23,7 @@ AgentGate Core is a Node.js command-line tool. It runs the commands you declare 
 Get the exact Core-only `.tgz` file and published SHA-256 from the maintainer's approved announcement. Check the file's SHA-256 before installation:
 
 ```sh
-ARTIFACT_PATH=/absolute/path/to/approved-agentgate-core.tgz
+ARTIFACT_PATH="/absolute/path/to/approved-agentgate-core.tgz"
 EXPECTED_SHA256=REPLACE_WITH_OFFICIALLY_PUBLISHED_64_CHARACTER_SHA256
 
 if printf '%s\n' "$EXPECTED_SHA256" | grep -Eq '^[0-9a-f]{64}$' \
@@ -37,7 +37,7 @@ else
 fi
 ```
 
-Replace both placeholders with the official artifact path and its published SHA-256. This command **does not install** if the checksum is missing, malformed, or different. It also disables npm package lifecycle scripts during installation. The Core-only CLI does not need install scripts. This reduces automatic code execution during installation; it does not make a compromised package safe to run. The path and checksum above are examples, not an available download.
+Replace both placeholders with the official artifact path and its published SHA-256. Keep the quotation marks around the artifact path; they support spaces and Unicode. If a path contains shell-special characters, quote or escape them correctly. This command **does not install** if the checksum is missing, malformed, or different. It also disables npm package lifecycle scripts during installation. The Core-only CLI does not need install scripts. This reduces automatic code execution during installation; it does not make a compromised package safe to run. The path and checksum above are examples, not an available download.
 
 The Core-only package provides the `agentgate` executable. It does **not** include `agentgate-protected`, a sandbox, or the maintainer's source test scripts.
 
@@ -61,19 +61,34 @@ Run AgentGate from that project directory:
 ./node_modules/.bin/agentgate verify --contract .agentgate.json --evidence evidence/latest.json
 ```
 
-Choose checks whose results matter. AgentGate executes the commands you give it with your current user permissions. Do not run untrusted contracts. Command output can be stored in the evidence file, so keep it private if it contains sensitive data.
+Use a regular JSON file for the contract. A named pipe or other non-regular file is rejected as UNKNOWN. Choose checks whose results matter. AgentGate executes the commands you give it with your current user permissions. Do not run untrusted contracts. Command output can be stored in the evidence file, so keep it private if it contains sensitive data.
 
 <br />
 
 ## Use a Claude Code Stop hook
 
-The optional `--claude-hook` flag returns JSON for a Claude Code Stop hook. Add a **project-specific absolute path** to the installed CLI in your Claude Code hook settings. Do not copy paths from another machine.
+The optional `--claude-hook` flag returns JSON for a Claude Code Stop hook. In your project, create or edit `.claude/settings.json`. If it already contains other settings, **merge the `hooks.Stop` entry** rather than replacing the whole file.
 
-```sh
-./node_modules/.bin/agentgate verify --contract .agentgate.json --evidence evidence/latest.json --claude-hook
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABSOLUTE/PATH/TO/PROJECT/node_modules/.bin/agentgate\" verify --contract \"/ABSOLUTE/PATH/TO/PROJECT/.agentgate.json\" --evidence \"/ABSOLUTE/PATH/TO/PROJECT/evidence/latest.json\" --claude-hook"
+          }
+        ]
+      }
+    ]
+  }
+}
 ```
 
-Passing checks return `{}`. A failed or uncertain run returns a JSON `decision:"block"`. AgentGate does not repair failing tests or guarantee that a blocked agent will fix the problem. Keep your test contract independent of untrusted agent edits whenever possible.
+Replace `/ABSOLUTE/PATH/TO/PROJECT` **in all three locations** with your project's actual absolute directory. Keep the quotation marks around paths; they allow spaces and Unicode in a project directory. If a directory name contains shell metacharacters such as a quotation mark, escape them correctly before saving the hook. Do not leave the placeholder or use another project's path.
+
+Test the same installed command manually with `--claude-hook` after configuring it. Passing checks print `{}`. A failed or uncertain run prints a JSON `decision:"block"`. Claude Code reads this decision; the Hook normally exits 0 even when it blocks completion. AgentGate does not repair failing tests or guarantee that a blocked agent will fix the problem. Keep your test contract independent of untrusted agent edits whenever possible.
 
 <br />
 

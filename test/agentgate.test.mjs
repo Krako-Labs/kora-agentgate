@@ -14,6 +14,40 @@ test('missing contract -> UNKNOWN',async()=>assert.equal((await check('examples/
 test('missing executable -> UNKNOWN',async()=>{const r=await check('examples/missing-command.json');assert.equal(r.status,'UNKNOWN')});
 
 
+// A FIFO is not a JSON contract. Waiting for its writer would hang a Stop
+// Hook before any declared check timeout can apply.
+test('non-regular contract and its alias fail closed without a FIFO writer', {skip:process.platform==='win32',timeout:15000},()=>{
+ const directory=mkdtempSync(join(tmpdir(),'agentgate-contract-fifo-'));
+ try{
+  const fifo=join(directory,'contract.fifo'),alias=join(directory,'alias.json');
+  const mkfifo=spawnSync('mkfifo',[fifo],{encoding:'utf8',timeout:2000});
+  assert.ifError(mkfifo.error);assert.equal(mkfifo.status,0,mkfifo.stderr);
+  symlinkSync(fifo,alias);
+  for(const path of [fifo,alias]){
+   const audit=join(directory,'latest.json');
+   const args=['verify','--contract',path,'--evidence',audit];
+   const run=spawnSync(process.execPath,[cliPath,...args],{encoding:'utf8',timeout:2500,killSignal:'SIGKILL'});
+   assert.ifError(run.error);assert.equal(run.status,2,run.stderr);
+   const report=JSON.parse(run.stdout),saved=JSON.parse(readFileSync(audit,'utf8'));
+   assert.equal(report.status,'UNKNOWN');assert.match(report.reason,/regular file/);
+   assert.equal(report.evidenceWriteSucceeded,true);assert.equal(saved.id,report.id);
+   assert.deepEqual(saved.checks,[]);
+   const hook=spawnSync(process.execPath,[cliPath,...args,'--claude-hook'],{encoding:'utf8',timeout:2500,killSignal:'SIGKILL'});
+   assert.ifError(hook.error);assert.equal(hook.status,0,hook.stderr);
+   assert.equal(JSON.parse(hook.stdout).decision,'block');
+   const current=JSON.parse(readFileSync(audit,'utf8'));
+   assert.equal(current.status,'UNKNOWN');assert.notEqual(current.id,report.id);
+  }
+  const file=join(directory,'regular.json'),regularAlias=join(directory,'regular-alias.json');
+  writeFileSync(file,JSON.stringify({checks:[{name:'pass',argv:[process.execPath,'-e','process.exit(0)']}]}));
+  symlinkSync(file,regularAlias);
+  const good=spawnSync(process.execPath,[cliPath,'verify','--contract',regularAlias],{encoding:'utf8',timeout:2500,killSignal:'SIGKILL'});
+  assert.ifError(good.error);assert.equal(good.status,0,good.stderr);
+  assert.equal(JSON.parse(good.stdout).status,'VERIFIED');
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+
 test('evidence marks silently truncated stdout and stderr without losing tail data',async()=>{
  const directory=mkdtempSync(join(tmpdir(),'agentgate-truncation-receipt-'));
  try{
@@ -290,6 +324,38 @@ test('evidence write atomically replaces symlink without overwriting its target'
   assert.equal(readFileSync(victim,'utf8'),'DO_NOT_OVERWRITE_SENTINEL\n','Do not follow an evidence destination symlink to overwrite an unrelated file');
   assert.equal(lstatSync(evidence).isSymbolicLink(),false,'Replace link with a regular evidence file');
   assert.equal(JSON.parse(readFileSync(evidence,'utf8')).status,'VERIFIED');
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('valid long evidence basename accepts fresh pass and failure without staging leftovers',()=>{
+ const directory=mkdtempSync(join(tmpdir(),'agentgate-long-evidence-name-'));
+ try{
+  const contract=join(directory,'contract.json'), evidenceName='a'.repeat(220)+'.json', evidence=join(directory,evidenceName);
+  const writeContract=code=>writeFileSync(contract,JSON.stringify({checks:[{name:'smoke',argv:[process.execPath,'-e','process.exit('+code+')']}]}));
+  const args=[cliPath,'verify','--contract',contract,'--evidence',evidence];
+  writeFileSync(evidence,'previous evidence'); // The destination itself is legal.
+  writeContract(0);
+  const first=spawnSync(process.execPath,args,{cwd:directory,encoding:'utf8',timeout:6000});
+  const pass=JSON.parse(first.stdout);
+  assert.equal(first.status,0,pass.evidenceError??first.stderr);
+  assert.equal(pass.status,'VERIFIED');
+  assert.equal(pass.evidenceWriteSucceeded,true);
+  assert.equal(JSON.parse(readFileSync(evidence,'utf8')).id,pass.id);
+  writeContract(1);
+  const second=spawnSync(process.execPath,args,{cwd:directory,encoding:'utf8',timeout:6000});
+  const fail=JSON.parse(second.stdout);
+  assert.equal(second.status,1,fail.evidenceError??second.stderr);
+  assert.equal(fail.status,'FAILED');
+  assert.equal(fail.evidenceWriteSucceeded,true);
+  assert.notEqual(fail.id,pass.id);
+  assert.equal(JSON.parse(readFileSync(evidence,'utf8')).id,fail.id);
+  const hook=spawnSync(process.execPath,[...args,'--claude-hook'],{cwd:directory,encoding:'utf8',timeout:6000});
+  assert.equal(hook.status,0,hook.stderr);
+  assert.equal(JSON.parse(hook.stdout).decision,'block');
+  const audit=JSON.parse(readFileSync(evidence,'utf8'));
+  assert.equal(audit.status,'FAILED');
+  assert.notEqual(audit.id,fail.id);
+  assert.deepEqual(readdirSync(directory).sort(),[evidenceName,'contract.json'].sort());
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
 

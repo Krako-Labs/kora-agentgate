@@ -24,13 +24,13 @@ The maintainer must publish an approved immutable candidate first. **Do not perf
 
 ## Pin source and exact package
 
-Replace the placeholders **only** with values from an approved candidate announcement. `ARTIFACT_PATH` points to the already downloaded official `.tgz`; this guide does not invent a download URL. Keep the same tarball for installation and verification.
+Replace the placeholders **only** with values from an approved candidate announcement. `ARTIFACT_PATH` points to the already downloaded official `.tgz`; this guide does not invent a download URL. Keep the same tarball for installation and verification. Keep the quotation marks around the artifact path for spaces and Unicode; correctly escape any shell metacharacters in the path.
 
 ```sh
 set -eu
 CANDIDATE_SHA=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT
 EXPECTED_TARBALL_SHA256=REPLACE_WITH_OFFICIALLY_PUBLISHED_64_CHARACTER_SHA256
-ARTIFACT_PATH=/absolute/path/to/approved-agentgate-core.tgz
+ARTIFACT_PATH="/absolute/path/to/approved-agentgate-core.tgz"
 BASELINE_SHA=49b100d7e110753affc05ac3d5ea0fe608097566
 printf '%s\n' "$CANDIDATE_SHA" | grep -Eq '^[0-9a-f]{40}$'
 printf '%s\n' "$EXPECTED_TARBALL_SHA256" | grep -Eq '^[0-9a-f]{64}$'
@@ -239,7 +239,50 @@ console.log('Real project pass/fail/Hook/repair and fresh evidence: PASS');
 NODE
 ```
 
-Also verify that a deliberately stale earlier `VERIFIED` file does not override a failed/unknown **current** result. The commands above exercise the packaged CLI, not any model or external workspace process. A malicious agent can still change workspace-local tests; this checklist does **not** establish test integrity, process containment, network restrictions or authenticated audit records.
+Also verify that a deliberately stale earlier `VERIFIED` file does not override a failed evidence write, even when the current check itself passes. Run this as an ordinary user (not root). Only a newly created disposable directory is made read-only; its permissions are restored on normal shell exit. If permission restrictions cannot be reproduced, record the check as NOT_RUN or FAIL, never PASS.
+
+```sh
+(
+  set -eu
+  test "$(id -u)" -ne 0
+  CLI="$ROOT/node_modules/.bin/agentgate"
+  CONTRACT="$ROOT/node_modules/kora-agentgate/examples/pass.json"
+  STALE="$(mktemp -d "$ROOT/stale-audit.XXXXXX")"
+  trap 'chmod 700 "$STALE"' EXIT
+  "$CLI" verify --contract "$CONTRACT" --evidence "$STALE/latest.json" > "$ROOT/stale-first.json"
+  cp "$STALE/latest.json" "$ROOT/stale-first-audit.json"
+  chmod 500 "$STALE"
+  set +e
+  "$CLI" verify --contract "$CONTRACT" --evidence "$STALE/latest.json" > "$ROOT/stale-current.json"
+  CURRENT_EXIT=$?
+  "$CLI" verify --contract "$CONTRACT" --evidence "$STALE/latest.json" --claude-hook > "$ROOT/stale-hook.json"
+  HOOK_EXIT=$?
+  set -e
+  test "$CURRENT_EXIT" -eq 2
+  test "$HOOK_EXIT" -eq 0
+  cmp "$STALE/latest.json" "$ROOT/stale-first-audit.json"
+  node --input-type=commonjs - "$ROOT" <<'NODE'
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const root = process.argv[2];
+const load = name => JSON.parse(readFileSync(join(root,name+'.json'),'utf8'));
+const first = load('stale-first'), audit = load('stale-first-audit');
+const current = load('stale-current'), hook = load('stale-hook');
+if (first.status !== 'VERIFIED' || audit.status !== 'VERIFIED' ||
+    !first.id || first.id !== audit.id || first.evidenceWriteSucceeded !== true ||
+    current.status !== 'UNKNOWN' || !current.id || current.id === audit.id ||
+    current.evidenceWriteSucceeded !== false ||
+    current.checks?.length !== 1 || current.checks[0].passed !== true ||
+    current.checks[0].exitCode !== 0 ||
+    !/stale|previous evidence/i.test(current.evidenceError ?? '') ||
+    hook.decision !== 'block' || !/stale|previous evidence/i.test(hook.reason ?? ''))
+  throw new Error('Stale evidence was not rejected or current evidence is incomplete');
+console.log('Stale audit write failure and Stop Hook block: PASS');
+NODE
+)
+```
+
+The commands above exercise the packaged CLI, not any model or external workspace process. A malicious agent can still change workspace-local tests; this checklist does **not** establish test integrity, process containment, network restrictions or authenticated audit records.
 
 ## Review evidence and decide
 

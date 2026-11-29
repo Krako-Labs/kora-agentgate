@@ -1,17 +1,25 @@
 #!/usr/bin/env node
-import {readFile,writeFile,mkdir,rename,unlink} from 'node:fs/promises';
+import {open,writeFile,mkdir,rename,unlink} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
-import {resolve,dirname,basename,join} from 'node:path';
+import {resolve,dirname,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
 import {fileURLToPath} from 'node:url';
-import {realpathSync} from 'node:fs';
+import {constants,realpathSync} from 'node:fs';
 export async function check(file,{cwd=process.cwd()}={}){
  const startedAt=new Date().toISOString();let contract;
  // Every attempted verification needs a unique audit identity, even when a
  // malformed or missing contract prevents any command from running.
  const preflightUnknown=reason=>({schemaVersion:1,id:randomUUID(),status:'UNKNOWN',reason,checks:[],startedAt,finishedAt:new Date().toISOString()});
- try{contract=JSON.parse(await readFile(resolve(cwd,file),'utf8'))}catch(e){return preflightUnknown('Cannot read contract: '+e.message)}
+ try{
+  // Open nonblocking before inspecting the same descriptor. A FIFO with no
+  // writer must not hang verification, including via a symlink or path swap.
+  const handle=await open(resolve(cwd,file),constants.O_RDONLY|constants.O_NONBLOCK);
+  try{
+   if(!(await handle.stat()).isFile())throw new Error('Expected a regular file');
+   contract=JSON.parse(await handle.readFile('utf8'));
+  }finally{await handle.close()}
+ }catch(e){return preflightUnknown('Cannot read contract: '+e.message)}
  // A malformed contract must return UNKNOWN, including from a Claude Stop hook.
  // An uncaught exception would break the hook protocol instead of blocking completion.
  const invalid=(!contract || typeof contract!=='object' || Array.isArray(contract) ||
@@ -142,7 +150,9 @@ async function evidenceWorker(out,expectedParentPid){
   // Commit evidence with a same-directory rename. Writing directly through a
   // caller-selected symlink could overwrite an unrelated file; a failed write
   // could also leave truncated evidence that looks like a completed audit.
-  temporary=join(dirname(out),'.'+basename(out)+'.'+randomUUID()+'.tmp');
+  // A valid destination can already approach the filesystem's name limit.
+  // Keep the staging basename short and independent of the destination name.
+  temporary=join(dirname(out),'.agentgate-'+randomUUID()+'.tmp');
   await writeFile(temporary,payload+'\n',{flag:'wx',mode:0o600});
   if(!parentStillPresent())throw new Error('Evidence caller exited before commit');
   await rename(temporary,out);

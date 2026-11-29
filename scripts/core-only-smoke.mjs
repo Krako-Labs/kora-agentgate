@@ -4,11 +4,12 @@
 import {strict as assert} from 'node:assert';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {assertCorePayloadIntegrity} from './core-payload-integrity.mjs';
+import {inspectSource} from './source-provenance.mjs';
 
 const repo=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const releaseShapeDryRun=process.argv.length===3 && process.argv[2]==='--release-shape-dry-run';
@@ -21,14 +22,17 @@ const scratch=mkdtempSync(join(tmpdir(),'agentgate core é local-'));
 const stage=join(scratch,'core-stage');
 const consumer=join(scratch,'first-user');
 const passes=[];
-const run=(exe,args,{cwd=consumer,timeout=30000}={})=>{
-  const r=spawnSync(exe,args,{cwd,timeout,encoding:'utf8',maxBuffer:2*1024*1024});
+const run=(exe,args,{cwd=consumer,timeout=30000,killSignal='SIGTERM'}={})=>{
+  const r=spawnSync(exe,args,{cwd,timeout,killSignal,encoding:'utf8',maxBuffer:2*1024*1024});
   assert.ifError(r.error);
   assert.equal(r.signal,null,`${exe} signaled ${r.signal}`);
   return r;
 };
 const pass=(name,truth)=>{assert.ok(truth,name);passes.push(name);};
 try{
+  // Report the pre-pack local source observation; it is not an immutable
+  // published identity or an atomic snapshot of the working tree.
+  const provenance=inspectSource(repo);
   mkdirSync(stage);mkdirSync(consumer);
   const source=JSON.parse(readFileSync(join(repo,'package.json'),'utf8'));
   assert.equal(source.bin?.agentgate,'./agentgate.mjs');
@@ -63,6 +67,42 @@ try{
   const files=list.stdout.trim().split('\n').sort();
   const expected=['package/LICENSE','package/README.md','package/agentgate.mjs','package/examples/fail.json','package/examples/pass.json','package/package.json'].sort();
   pass('tarball-exact-allowlist',JSON.stringify(files)===JSON.stringify(expected));
+  // Run the literal installation command from the packed release README.
+  // Check both the successful checksum path and fail-closed checksum paths in
+  // fresh disposable projects. This does not simulate an approved publication.
+  if(releaseShapeDryRun){
+    const readArchivedReadme=run('tar',['-xOzf',tarball,'package/README.md'],{cwd:stage});
+    assert.equal(readArchivedReadme.status,0,readArchivedReadme.stderr);
+    const bundledReadme=readArchivedReadme.stdout;
+    const installSection=bundledReadme.split('## Install the approved package')[1]?.split('## Verify your project')[0];
+    const template=installSection?.match(/```sh\n([\s\S]*?)\n```/)?.[1];
+    assert.ok(template,'Release README must have a copyable shell install command');
+    const sha=createHash('sha256').update(readFileSync(tarball)).digest('hex');
+    const shellInstall=(expectedSha)=>template
+      .replace('/absolute/path/to/approved-agentgate-core.tgz',tarball)
+      .replace('REPLACE_WITH_OFFICIALLY_PUBLISHED_64_CHARACTER_SHA256',expectedSha);
+    const tryInstall=(label,expectedSha)=>{
+      const dest=join(scratch,`install-readme-${label}`);
+      mkdirSync(dest);
+      writeFileSync(join(dest,'package.json'),JSON.stringify({name:`readme-${label}`,version:'1.0.0',private:true})+'\n');
+      const result=spawnSync('/bin/sh',['-c',shellInstall(expectedSha)],{
+        cwd:dest,timeout:45000,encoding:'utf8',maxBuffer:2*1024*1024,
+        env:{...process.env,npm_config_offline:'true',npm_config_audit:'false',npm_config_fund:'false'},
+      });
+      assert.ifError(result.error);
+      assert.equal(result.signal,null,`README install ${label} signaled ${result.signal}`);
+      return {result,installedCli:existsSync(join(dest,'node_modules','.bin','agentgate'))};
+    };
+    const wrong=tryInstall('wrong-sha','0'.repeat(64));
+    pass('readme-install-wrong-checksum-blocks',wrong.result.status!==0 && !wrong.installedCli &&
+      /installation blocked/i.test(wrong.result.stderr));
+    const missing=tryInstall('unfilled-sha','REPLACE_WITH_OFFICIALLY_PUBLISHED_64_CHARACTER_SHA256');
+    pass('readme-install-unfilled-checksum-blocks',missing.result.status!==0 &&
+      !missing.installedCli && /installation blocked/i.test(missing.result.stderr));
+    const approved=tryInstall('correct-sha',sha);
+    pass('readme-install-valid-checksum-in-spaced-unicode-location',approved.result.status===0 &&
+      approved.installedCli && /Usage: agentgate verify/.test(approved.result.stdout));
+  }
   const installed=run('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund','--no-save','--prefix',consumer,tarball],{cwd:stage,timeout:45000});
   assert.equal(installed.status,0,installed.stderr);
   const root=join(consumer,'node_modules',source.name);
@@ -92,6 +132,65 @@ try{
   writeFileSync(malformed,'{"checks":[null]}\n');
   execute('malformed-contract',malformed,'UNKNOWN',2);
   execute('stop-hook-block',join(root,'examples/fail.json'),'FAILED',0,true);
+  // Repeat the source-level FIFO regression against the installed package on
+  // the supported POSIX CI matrix. Seed an earlier success to catch stale
+  // evidence, then exercise both the aliased CLI input and direct Hook input.
+  const fifo=join(consumer,'contract.fifo');
+  const fifoAlias=join(consumer,'fifo-alias.json');
+  const fifoAudit=join(consumer,'fifo-audit.json');
+  const seed=run(cli,['verify','--contract',join(root,'examples/pass.json'),'--evidence',fifoAudit]);
+  assert.equal(seed.status,0,seed.stderr);
+  const before=JSON.parse(readFileSync(fifoAudit,'utf8'));
+  assert.equal(before.status,'VERIFIED');
+  assert.equal(before.id,JSON.parse(seed.stdout).id);
+  const made=run('mkfifo',[fifo],{timeout:5000});
+  assert.equal(made.status,0,made.stderr);
+  symlinkSync(fifo,fifoAlias);
+  const fifoArgs=path=>['verify','--contract',path,'--evidence',fifoAudit];
+  // No writer is opened. Bound even a regressed executable; SIGKILL applies
+  // only to this disposable CLI process if it fails to return.
+  const fifoDeadline={timeout:5000,killSignal:'SIGKILL'};
+  const rejectedFifo=run(cli,fifoArgs(fifoAlias),fifoDeadline);
+  assert.equal(rejectedFifo.status,2,rejectedFifo.stderr);
+  const currentFifo=JSON.parse(rejectedFifo.stdout);
+  const savedFifo=JSON.parse(readFileSync(fifoAudit,'utf8'));
+  pass('installed-fifo-alias-replaces-stale-success',currentFifo.status==='UNKNOWN' &&
+    currentFifo.evidenceWriteSucceeded===true && /regular file/.test(currentFifo.reason??'') &&
+    !!currentFifo.id && currentFifo.id!==before.id && savedFifo.id===currentFifo.id &&
+    savedFifo.status==='UNKNOWN' && Array.isArray(savedFifo.checks) && savedFifo.checks.length===0);
+  const fifoHook=run(cli,[...fifoArgs(fifo),'--claude-hook'],fifoDeadline);
+  assert.equal(fifoHook.status,0,fifoHook.stderr);
+  const fifoDecision=JSON.parse(fifoHook.stdout);
+  const savedHook=JSON.parse(readFileSync(fifoAudit,'utf8'));
+  pass('installed-fifo-stop-hook-blocks-with-fresh-audit',fifoDecision.decision==='block' &&
+    /contract unavailable/.test(fifoDecision.reason??'') && savedHook.status==='UNKNOWN' &&
+    !!savedHook.id && savedHook.id!==before.id && savedHook.id!==savedFifo.id &&
+    Array.isArray(savedHook.checks) && savedHook.checks.length===0);
+  // Exercise stale-success protection in the installed CORE-ONLY archive,
+  // not just in the combined developer package or source-level tests.
+  const staleDir=join(consumer,'readonly-evidence');
+  mkdirSync(staleDir);
+  const staleEvidence=join(staleDir,'latest.json');
+  const firstAudit=run(cli,['verify','--contract',join(root,'examples/pass.json'),'--evidence',staleEvidence]);
+  assert.equal(firstAudit.status,0,firstAudit.stderr);
+  const oldBytes=readFileSync(staleEvidence,'utf8');
+  const oldId=JSON.parse(oldBytes).id;
+  chmodSync(staleDir,0o555);
+  try{
+    const rejected=run(cli,['verify','--contract',join(root,'examples/pass.json'),'--evidence',staleEvidence]);
+    assert.equal(rejected.status,2,'Installed Core-only CLI must fail closed when evidence cannot update');
+    const report=JSON.parse(rejected.stdout);
+    pass('stale-verified-evidence-never-accepted',report.status==='UNKNOWN' &&
+      report.evidenceWriteSucceeded===false && report.id!==oldId &&
+      /stale|previous evidence/i.test(report.evidenceError??'') &&
+      readFileSync(staleEvidence,'utf8')===oldBytes);
+    const hook=run(cli,['verify','--contract',join(root,'examples/pass.json'),
+      '--evidence',staleEvidence,'--claude-hook']);
+    const decision=JSON.parse(hook.stdout);
+    pass('stale-evidence-stop-hook-blocks',hook.status===0 &&
+      decision.decision==='block' && /stale|previous evidence/i.test(decision.reason??'') &&
+      readFileSync(staleEvidence,'utf8')===oldBytes);
+  }finally{chmodSync(staleDir,0o755);}
   // A first user declares a real project test, breaks the implementation,
   // observes fresh FAILED evidence and Hook blocking, then repairs the code.
   // Keep this separate from the examples shipped inside the package.
@@ -99,6 +198,31 @@ try{
   const appTest=join(consumer,'calculator.test.cjs');
   const contract=join(consumer,'.agentgate.json');
   const audit=join(consumer,'evidence','latest.json');
+  // The public-shaped installed README must provide a usable Claude settings
+  // example. Exercise its literal command from a path with spaces and Unicode.
+  let documentedHook;
+  if(releaseShapeDryRun){
+    const installedReadme=readFileSync(join(root,'README.md'),'utf8');
+    const section=installedReadme.split('## Use a Claude Code Stop hook')[1]?.split('## Read the result')[0];
+    const snippet=section?.match(/```json\n([\s\S]*?)\n```/)?.[1];
+    assert.ok(snippet,'Core-only release README has no copyable JSON Stop hook settings');
+    const settings=JSON.parse(snippet);
+    const command=settings?.hooks?.Stop?.[0]?.hooks?.[0]?.command;
+    assert.equal(typeof command,'string','README Stop hook must declare a command');
+    assert.match(command,/--claude-hook/);
+    assert.match(command,/\"\/ABSOLUTE\/PATH\/TO\/PROJECT/);
+    documentedHook=command.replaceAll('/ABSOLUTE/PATH/TO/PROJECT',consumer);
+    settings.hooks.Stop[0].hooks[0].command=documentedHook;
+    mkdirSync(join(consumer,'.claude'));
+    writeFileSync(join(consumer,'.claude','settings.json'),JSON.stringify(settings,null,2)+'\n');
+  }
+  const runDocumentedHook=()=>{
+    const saved=JSON.parse(readFileSync(join(consumer,'.claude','settings.json'),'utf8'));
+    assert.equal(saved.hooks.Stop[0].hooks[0].command,documentedHook);
+    const result=run('/bin/sh',['-c',saved.hooks.Stop[0].hooks[0].command]);
+    assert.equal(result.status,0,result.stderr);
+    return {output:JSON.parse(result.stdout),stored:JSON.parse(readFileSync(audit,'utf8'))};
+  };
   const good='module.exports.sum=(a,b)=>a+b;\n';
   const repaired='module.exports.sum=(a,b)=>Number(a)+Number(b);\n';
   writeFileSync(join(consumer,'package.json'),JSON.stringify({
@@ -119,9 +243,11 @@ assert.equal(sum(2,3),5);assert.equal(sum(-1,1),0);console.log('project checks p
   writeFileSync(app,good);
   const independentPass=run('npm',['test']);
   const first=verifyProject();
+  const documentedPass=releaseShapeDryRun ? runDocumentedHook() : undefined;
   writeFileSync(app,'module.exports.sum=(a,b)=>a-b;\n');
   const independentFail=run('npm',['test']);
   const broken=verifyProject();
+  const documentedFail=releaseShapeDryRun ? runDocumentedHook() : undefined;
   const blocked=verifyProject(true);
   writeFileSync(app,repaired);
   const independentRepair=run('npm',['test']);
@@ -143,9 +269,21 @@ assert.equal(sum(2,3),5);assert.equal(sum(-1,1),0);console.log('project checks p
     /project-tests \(exit 1\)/.test(blocked.output.reason??'') &&
     blocked.stored.status==='FAILED' && blocked.stored.id!==broken.stored.id &&
     fixed.stored.id!==blocked.stored.id);
+  if(releaseShapeDryRun){
+    pass('documented-claude-hook-passes-in-spaced-unicode-project',
+      Object.keys(documentedPass.output).length===0 &&
+      documentedPass.stored.status==='VERIFIED' &&
+      documentedPass.stored.id!==first.stored.id);
+    pass('documented-claude-hook-blocks-real-failure',
+      documentedFail.output.decision==='block' &&
+      /project-tests \(exit 1\)/.test(documentedFail.output.reason??'') &&
+      documentedFail.stored.status==='FAILED' &&
+      documentedFail.stored.id!==broken.stored.id);
+  }
   const report={result:'PASS',evidenceClass:'synthetic-local-core-only',platform:process.platform,checks:passes,
     passed:passes.length,failed:0,packageSha256:createHash('sha256').update(readFileSync(tarball)).digest('hex'),
     private:!releaseShapeDryRun,releaseShapeDryRun,readmeSource,coreOnly:true,
+    nodeVersion:process.version,...provenance,
     sourceTreeIsImmutable:false,externalMacOSValidation:false,sufficientForRelease:false};
   console.log(JSON.stringify(report,null,2));
 }catch(error){

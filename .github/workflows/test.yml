@@ -2,6 +2,8 @@ name: Test
 on:
   push:
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
@@ -17,6 +19,10 @@ jobs:
       - run: npm test
       - name: Local package install with npm --offline (network not blocked)
         run: npm run test:consumer
+      - name: Disposable private Core-only installed-consumer smoke (not a release gate)
+        run: npm run test:core
+      - name: Disposable public-shaped Core-only package smoke (not a release gate)
+        run: npm run test:core-release-shape
       - name: macOS contract isolation smoke
         if: runner.os == 'macOS'
         run: npm run test:isolation

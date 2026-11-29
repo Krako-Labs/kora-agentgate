@@ -46,9 +46,22 @@ test('literal review guide CLI commands work locally but cannot approve a privat
   assert.equal(pin.length,2);
   // Never let a future edit of the guide trigger a real git clone in this local-only test.
   assert.match(pin[0],/CANDIDATE_SHA=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT/);
-  const safePreflight=pin[0].split('\nROOT=')[0];
+  const preflightEnd=pin[0].indexOf('\nROOT=');
+  assert.ok(preflightEnd>0,'missing preflight boundary before clone');
+  const safePreflight=pin[0].slice(0,preflightEnd);
+  assert.doesNotMatch(safePreflight,/\bgit\b/,'local checksum fixture must not invoke git');
   const unannounced=run('/bin/sh',['-c','set -eu\n'+safePreflight],{cwd:root});
   assert.notEqual(unannounced.status,0,'missing official release announcement was not rejected');
+  // Exercise the literal checksum preflight only; synthetic SHA is not publication evidence.
+  const preflightFor=(expected)=>safePreflight
+    .replace('REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT','a'.repeat(40))
+    .replace('REPLACE_WITH_OFFICIALLY_PUBLISHED_64_CHARACTER_SHA256',expected)
+    .replace('/absolute/path/to/approved-agentgate-core.tgz',artifact);
+  const correct=run('/bin/sh',['-c',preflightFor(hash)],{cwd:root});
+  assert.equal(correct.status,0,correct.stderr+'\n'+correct.stdout);
+  const incorrect=run('/bin/sh',['-c',preflightFor('0'.repeat(64))],{cwd:root});
+  assert.notEqual(incorrect.status,0,'mismatched artifact checksum passed preflight');
+
 
   mkdirSync(join(root,'source'));
   for(const from of ['agentgate.mjs','package.json','LICENSE','docs/CORE_ONLY_RELEASE_README.md','examples/pass.json','examples/fail.json']){
@@ -64,7 +77,7 @@ test('literal review guide CLI commands work locally but cannot approve a privat
     readFileSync(join(root,'expected-files.txt'),'utf8'));
 
   const exercise=section('Exercise the installed CLI','Review evidence and decide');
-  assert.equal(exercise.length,2,'guide must contain CLI checks and executable real-project trial');
+  assert.equal(exercise.length,3,'guide must contain CLI checks, real-project trial, and executable stale-audit write-failure trial');
   const cli=run('/bin/sh',['-c','set -eu\n'+exercise[0]],{cwd:root,env});
   assert.equal(cli.status,0,cli.stderr+'\n'+cli.stdout);
   assert.match(cli.stdout,/Installed CLI and fresh evidence outcomes: PASS/);
@@ -74,6 +87,10 @@ test('literal review guide CLI commands work locally but cannot approve a privat
   const project=run('/bin/sh',['-c','set -eu\n'+exercise[1]],{cwd:root,env});
   assert.equal(project.status,0,project.stderr+'\n'+project.stdout);
   assert.match(project.stdout,/Real project pass\/fail\/Hook\/repair and fresh evidence: PASS/);
+
+  const stale=run('/bin/sh',['-c','set -eu\n'+exercise[2]],{cwd:root,env});
+  assert.equal(stale.status,0,stale.stderr+'\n'+stale.stdout);
+  assert.match(stale.stdout,/Stale audit write failure and Stop Hook block: PASS/);
 
   const gate=guide.match(/node --input-type=commonjs - "\$ROOT\/core-review\.json" "\$CANDIDATE_SHA" "\$EXPECTED_TARBALL_SHA256" <<'NODE'\n([\s\S]*?)\nNODE/);
   assert.ok(gate,'missing literal report gate');

@@ -7,6 +7,7 @@ AgentGate is a small Node.js CLI. It runs the test commands you declare and reco
 ## Contents
 
 - [Try it in one minute](#try-it-in-one-minute) — see a pass and a failure without a model or API key
+- [Reproduce a stale-evidence failure](#reproduce-a-stale-evidence-failure) — run one real fail-closed example
 - [Verify your own project](#verify-your-own-project) — define the checks that matter
 - [Use the Claude Code Stop hook](#use-the-claude-code-stop-hook) — block unsupported DONE claims
 - [What VERIFIED means](#what-verified-means) — understand the evidence and limits
@@ -30,7 +31,21 @@ AgentGate saves evidence to a temporary file, then moves it into place. This pre
 
 The evidence writer requires a nonblank run ID, valid check records, and a status consistent with the recorded check outcomes. A FAILED report needs a failed check; UNKNOWN needs an uncertain check or a preflight error. An inconsistent report cannot replace earlier evidence. A run ID helps correlate local results but is not proof of authenticity or protection against same-user forgery.
 
-For the **unpublished local candidate**, the three normal CLI exit codes are **0 VERIFIED**, **1 FAILED**, and **2 UNKNOWN**. A missing executable, malformed contract, timeout, signal-terminated check, or failed evidence write returns UNKNOWN rather than VERIFIED or an ordinary test failure. CLI option errors (including a missing `--evidence` path) exit 2 and never report VERIFIED; in Stop Hook mode they return a JSON `block` decision instead. A contract/evidence path collision (including an existing path alias) is rejected before checks run, so a typo cannot replace the trusted contract with an audit file. This is a preflight safeguard, not protection against concurrent filesystem changes. Run `node agentgate.mjs --help` or `node agentgate.mjs verify --help` for CLI usage (available in the local development candidate; not yet published).
+For the **unpublished local candidate**, the three normal CLI exit codes are **0 VERIFIED**, **1 FAILED**, and **2 UNKNOWN**. A missing executable, malformed contract, non-regular contract file (such as a named pipe), timeout, signal-terminated check, or failed evidence write returns UNKNOWN rather than VERIFIED or an ordinary test failure. CLI option errors (including a missing `--evidence` path) exit 2 and never report VERIFIED; in Stop Hook mode they return a JSON `block` decision instead. A contract/evidence path collision (including an existing path alias) is rejected before checks run, so a typo cannot replace the trusted contract with an audit file. This is a preflight safeguard, not protection against concurrent filesystem changes. Run `node agentgate.mjs --help` or `node agentgate.mjs verify --help` for CLI usage (available in the local development candidate; not yet published).
+
+## Reproduce a stale-evidence failure
+
+**New development-branch demo (not a published v0.2 release).** A previous successful test can leave a `VERIFIED` JSON file. What happens when the next check also passes, but AgentGate cannot save new evidence?
+
+From a checkout of the [review branch](https://github.com/Krako-Labs/kora-agentgate/tree/review/agentgate-v02-qc-20261119), run on macOS or Linux as a **non-root user**:
+
+```sh
+node examples/stale-evidence-demo.mjs
+```
+
+The demo uses only disposable files in the OS temporary directory; it intentionally makes that directory's evidence subfolder read-only, then restores permissions and removes its files. No Claude Code account, model, API key, or external service is required.
+
+Expected: the first run returns `VERIFIED` (exit 0). When the new evidence write is blocked, a declared check still exits 0 but the CLI returns `UNKNOWN` (exit 2) and `evidenceWriteSucceeded:false`. The older file remains `VERIFIED` **but is stale**. In Stop Hook mode, the fresh decision is `block`. This checks fail-closed handling, **not** test integrity, signed evidence, workspace isolation or completion of all requirements. The branch is experimental; it is not an official Core-only distribution.
 
 ## Verify your own project
 
